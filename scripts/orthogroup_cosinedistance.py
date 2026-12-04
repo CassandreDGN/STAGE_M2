@@ -2,15 +2,15 @@
 #SBATCH --job-name=cosinesimilarity
 #SBATCH --output=/home/cassandre/M2STAGE/log_output/slurm_out/slurm-%J.out --error=/home/cassandre/M2STAGE/log_output/slurm_out/slurm-%J.err
 
-import argparse
-import glob
-import os
-import faiss
-import h5py
-import matplotlib.pyplot as plt
-import numpy as np
-import pandas as pd
-import seaborn as sns
+import argparse  
+import glob  
+import os  
+import faiss  
+import h5py  
+import matplotlib.pyplot as plt  
+import numpy as np 
+import pandas as pd  
+import seaborn as sns  
 
 
 def parse_args():
@@ -18,7 +18,10 @@ def parse_args():
       description="Compute intra-orthogroup cosine similarity"
   )
   parser.add_argument(
-      "--og", nargs="*", default=None, help="One or more Orthogroup IDs"
+      "--og",
+      nargs="*",
+      default=None,
+      help="One or more Orthogroup IDs",  
   )
   parser.add_argument(
       "--og_list",
@@ -28,7 +31,7 @@ def parse_args():
   parser.add_argument(
       "--all_ogs",
       action="store_true",
-      help="Process all orthogroups in member_tsv",
+      help="Process all orthogroups in orthogroups_tsv",  
   )
   parser.add_argument(
       "--h5_dir",
@@ -36,7 +39,7 @@ def parse_args():
       help="Directory containing h5 files",
   )
   parser.add_argument(
-      "--member_tsv",
+      "--orthogroups_tsv",
       default="/data/cassandre/02_orthofinder_group/Results_Nov27/Orthogroups/Orthogroups.tsv",
       help="OrthoFinder Orthogroups.tsv file or folder of TSVs",
   )
@@ -62,13 +65,14 @@ def parse_args():
   return parser.parse_args()
 
 
-# Extract the accessions for later
+# Extract the  accession for later 
 def extract_acc(raw_id):
   parts = raw_id.split("|")
   return parts[1] if len(parts) >= 2 else raw_id
 
 
 def parse_single_tsv(tsv_path, target_set=None):
+  #parse the tsv, looks at the header then excracts the orthogroup, proteome, raw_id and accession for each 
   rows = []
   with open(tsv_path, "r") as f:
     header = f.readline().rstrip("\n").split("\t")
@@ -77,7 +81,8 @@ def parse_single_tsv(tsv_path, target_set=None):
           f"Expected OrthoFinder TSV starting with 'Orthogroup' in {tsv_path},"
           f" got '{header[0]}'"
       )
-    proteomes = header[1:]
+    proteomes = header[1:] 
+
     for line in f:
       parts = line.rstrip("\n").split("\t")
       og_id = parts[0]
@@ -85,15 +90,18 @@ def parse_single_tsv(tsv_path, target_set=None):
         continue
       for prot, cell in zip(proteomes, parts[1:]):
         if not cell:
-          continue
+          continue  
+      
         for raw_id in cell.split(", "):
           raw_id = raw_id.strip()
           if raw_id:
             rows.append((og_id, prot, raw_id, extract_acc(raw_id)))
+
   return pd.DataFrame(rows, columns=["og", "proteome", "raw_id", "acc"])
 
 
 def load_members(member_path, target_ogs):
+  # Load members of orthogroups cause i wanted the script to be efficient 
   target_set = set(target_ogs) if target_ogs else None
   if os.path.isdir(member_path):
     files = sorted(glob.glob(os.path.join(member_path, "*.tsv")))
@@ -104,19 +112,21 @@ def load_members(member_path, target_ogs):
   return parse_single_tsv(member_path, target_set)
 
 
-def build_h5_lookup(hf):
+def h5_handler(hf):
+  # Build a dictionnary to link h5 key to the accession 
   lookup = {}
   for k in hf.keys():
     lookup[k] = k
     parts = k.split("|")
     if len(parts) >= 2:
-      lookup.setdefault(parts[1], k)
+      lookup.setdefault(parts[1], k)  # Accession (e.g., Q7DDQ7)
     if len(parts) >= 3:
-      lookup.setdefault(parts[2], k)
+      lookup.setdefault(parts[2], k)  # Entry name (e.g., Q7DDQ7_NEIMB)
   return lookup
 
 
 def get_embedding_cached(hf, key_map, raw_id, acc):
+  # Get the embedding for a id or an acess depends cause theres multiple options
   if raw_id in hf:
     key = raw_id
   elif raw_id.startswith("sp|") and ("tr|" + raw_id[3:]) in hf:
@@ -133,23 +143,23 @@ def get_embedding_cached(hf, key_map, raw_id, acc):
 
 
 def append_summary_row(row_dict, summary_path, write_header):
+  # Convert one OG's summary dict to a 1-row DataFrame and append to disk immediately in case it crashes or times out
   df_row = pd.DataFrame([row_dict])
   df_row.to_csv(
       summary_path,
       sep="\t",
       index=False,
-      mode="w" if write_header else "a",
-      header=write_header,
-  )
+      mode="w" if write_header else "a",  # Overwrite on first row, append after
+      header=write_header,  # Only write column names once at the top
+)
 
 
 def main():
   args = parse_args()
   os.makedirs(args.output_dir, exist_ok=True)
-  summary_path = os.path.join(
-      args.output_dir, f"{args.output_prefix}_summary.tsv"
-  )
+  summary_path = os.path.join(args.output_dir, f"{args.output_prefix}_summary.tsv")
 
+  # Merge orthogroup IDs from --og and --og_list into a single list of unique values in case someone does both idk people are weird
   target_ogs = []
   if args.og:
     target_ogs.extend(args.og)
@@ -159,10 +169,10 @@ def main():
   target_ogs = list(dict.fromkeys(target_ogs))
 
   if not target_ogs and not args.all_ogs:
-    print("Specify --og, --og_list, or --all_ogs. Exiting.")
+    print("Specify --og, --og_list, or --all_ogs. Exiting.") #check in case the user did not specify any orthogroup to process cause they could yk
     return
 
-  df = load_members(args.member_tsv, None if args.all_ogs else target_ogs)
+  df = load_members(args.orthogroups_tsv, None if args.all_ogs else target_ogs) #really just get the ones we need 
   if df.empty:
     print("No matching orthogroup members found. Exiting.")
     return
@@ -171,19 +181,20 @@ def main():
     target_ogs = df["og"].unique().tolist()
 
   grouped = {og_id: grp for og_id, grp in df.groupby("og")}
-  h5_handles = {}
-  h5_lookups = {}
+  h5_handles = {}  # Cache open h5py.File objects by proteome ID
+  h5_lookups = {}  # Cache key lookup dicts by proteome ID
   wrote_header = False
 
-  try:
+  try: #here we 
     for og_id in target_ogs:
-      df_kept = grouped.get(og_id)
+      df_kept = grouped.get(og_id) #do a quick check to see if the orthogroup is in the dataframe and if not skip it
       if df_kept is None or df_kept.empty:
         print(f"[{og_id}] No members found. Skipping.")
         continue
       df_kept = df_kept.reset_index(drop=True)
 
       embeddings, kept = [], []
+      # Group by proteome so we only touch each species' .h5 file once per OG
       for prot, group in df_kept.groupby("proteome"):
         if prot not in h5_handles:
           match = sorted(glob.glob(os.path.join(args.h5_dir, f"*{prot}*.h5")))
@@ -194,9 +205,10 @@ def main():
             h5_handles[prot] = None
             h5_lookups[prot] = {}
             continue
-          hf = h5py.File(match[0], "r", rdcc_nbytes=64 * 1024 * 1024)
+          # Open with a 64 MB chunk cache and reuse across all remaining OGs
+          hf = h5py.File(match[0], "r")
           h5_handles[prot] = hf
-          h5_lookups[prot] = build_h5_lookup(hf)
+          h5_lookups[prot] = h5_handler(hf)
 
         hf = h5_handles[prot]
         if hf is None:
@@ -213,12 +225,14 @@ def main():
                 f"[{og_id}] Embedding not found for {row['raw_id']}. Skipping."
             )
 
+      # Need at least 2 vectors to form a pairwise comparison like if theres only one its kinda useless 
       if len(embeddings) < 2:
         print(f"[{og_id}] Not enough embeddings found. Skipping.")
         continue
 
       df_kept = pd.DataFrame(kept).reset_index(drop=True)
 
+      # Stack into contiguous (N, D) float32 matrix and L2-normalize each row to unit length
       X = np.ascontiguousarray(np.vstack(embeddings), dtype=np.float32)
       faiss.normalize_L2(X)
 
@@ -235,23 +249,16 @@ def main():
           ]
           print(f"{df_kept.loc[i, 'acc']} -> {', '.join(neighbors)}")
 
+      # Full N x N cosine similarity matrix (since rows of X are already unit-norm)
       cos_sim = np.clip(X @ X.T, -1.0, 1.0)
       np.fill_diagonal(cos_sim, 1.0)
 
+      # Extract strictly upper-triangle indices (i < j) so each unique pair is counted once
       iu, ju = np.triu_indices(len(df_kept), k=1)
       pair_sims = cos_sim[iu, ju]
 
       med = float(np.median(pair_sims))
       mean = float(np.mean(pair_sims))
-
-      # Centroid cohesion & worst outlier
-      centroid = X.mean(axis=0, keepdims=True)
-      faiss.normalize_L2(centroid)
-      centroid_sims = (X @ centroid.T).ravel()
-      worst_idx = int(np.argmin(centroid_sims))
-      worst_outlier = (
-          f"{df_kept.loc[worst_idx, 'acc']}({centroid_sims[worst_idx]:.3f})"
-      )
 
       summary_row = {
           "og": og_id,
@@ -265,13 +272,11 @@ def main():
           "max_sim": round(float(np.max(pair_sims)), 4),
           "q25_sim": round(float(np.percentile(pair_sims, 25)), 4),
           "q75_sim": round(float(np.percentile(pair_sims, 75)), 4),
-          "mean_sim_to_centroid": round(float(np.mean(centroid_sims)), 4),
-          "min_sim_to_centroid": round(float(np.min(centroid_sims)), 4),
-          "worst_outlier": worst_outlier,
       }
       append_summary_row(summary_row, summary_path, write_header=not wrote_header)
       wrote_header = True
 
+      # Save pairwise cosine similarity histogram unless --no_plots is passed
       if not args.no_plots:
         fig, ax = plt.subplots(figsize=(8, 5))
         sns.histplot(
@@ -303,10 +308,11 @@ def main():
             f"{args.output_prefix}_{og_id}_cosine_similarity_hist.png",
         )
         plt.savefig(hist_path, dpi=300)
-        plt.close(fig)
+        plt.close(fig)  # Free figure memory during batch loops
         print(f"Histogram saved to {hist_path}")
 
   finally:
+    # Always close open HDF5 file descriptors even if an error or timeout occurs
     for hf in h5_handles.values():
       if hf is not None:
         hf.close()
